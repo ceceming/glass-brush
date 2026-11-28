@@ -15,26 +15,44 @@ Then open <http://localhost:8000>. Opening `index.html` straight from disk also 
 
 ## Using it
 
-- **Draw** with a mouse, a finger or a pen. Slow strokes come out thicker. Pen pressure changes
-  the width. When a pen is in use, touches are ignored, so you can rest your palm on the screen.
-- **14 materials:** Glass, Chrome, Gold, Glaze, Clay, Stone, Foam, Porous, Pearls, Thorn Vine,
-  Leafy Vine, Sand, Stipple and Paper Emboss. Foam boils into bubbles when you slow down, and
-  sand clumps when you go slow and scatters when you go fast.
-- **Layers.** Every stroke is a layer. Click one in the Layers list to change its material,
-  colour, size, relief or grain after drawing. The picture rebuilds. You can also hide (◉),
-  reorder (↑ ↓) and delete (×) layers, and it's all undoable.
-- **Stack on layers below.** When this is on, a new stroke rests on earlier ones: it climbs over
-  them and casts a shadow onto them. When it's off, the stroke melts into them.
-- **Light direction and height** relight the whole picture, shadows included.
-- **Mirror ↔ / ↕** draws symmetric copies, which is useful for ornaments.
-- **Eraser** cuts through every layer. The cut edge keeps its relief.
-- **Backdrop:** paper, dot grid, stripes or dark. Or use **Photo** to load your own image,
-  either filling the canvas or framed as a mounted print. Glass refracts it.
-- **Zoom.** Pinch with two fingers, or use Ctrl/⌘ + scroll. Scroll pans. **Fit** resets.
-- **Export PNG** re-renders your strokes at up to 2× resolution on a transparent background,
-  cropped to the drawing. **Export with backdrop** saves the whole composition.
-- Keys: `Ctrl/⌘+Z` undo, `Ctrl/⌘+Shift+Z` redo, `E` eraser, `X`/`Y` mirror, `[` `]` size,
-  `+`/`-` zoom, `0` fit, `Esc` stop editing a layer.
+- **Draw** with a mouse, a finger or a pen. Slow strokes come out thicker, and pen pressure
+  changes the width. When a pen is in use, touches are ignored, so you can rest your palm on the
+  screen. Hold **Shift** for a straight line. **Space** picks a random brush.
+- **18 materials:** Glass, Chrome, Gold, Black Iron, Carved Steel, Ribbed Metal, Glaze, Clay,
+  Chip Plastic, Stone, Foam, Porous, Pearls, Thorn Vine, Leafy Vine, Sand, Stipple and Paper
+  Emboss. Each has five preset colours. Press **+** to keep your own colours; they are saved in
+  this browser.
+- **Modes:**
+  - **Fuse** melts strokes into one mass.
+  - **Stack** lays each stroke on top of the ones below, with cast shadows.
+  - **Plate** lays down a flat, opaque slab.
+  - **Press** pushes a dent into what is already drawn.
+  - **Erase** cuts through everything.
+- **Shape:** size, relief, convexity (flat to pointed), grain, chaos (the line wanders and
+  swells), edge roughness and dents (a hammered surface).
+- **Ends:** each end of a stroke can be round, sharp or bulb, with an adjustable taper length.
+- **Surface pattern:** displace the surface with waves, ripples, cells, knurl, weave, noise or
+  your own image (light areas rise, dark areas sink), with depth and scale.
+- **Symmetry:** mirror left–right and/or top–bottom, repeat 2–32 times around the centre, and
+  move the centre with **Set centre**. Dashed guides show the axes.
+- **Layers:** every stroke is a layer. Select one to change any of its settings, or drag it on
+  the canvas to move it. Hide, reorder and delete layers. Everything can be undone.
+- **My brushes:** save the current settings as a brush with its own preview tile, then load it
+  with one click. Brushes are saved in this browser.
+- **Light:** direction, height and edge glow relight the whole picture.
+- **Background:** a plain colour, dot grid or stripes, in any colour. Or load an image to fill
+  the canvas, framed as a print, or as a faint sketch to trace. The sketch never appears in
+  exports. Glass refracts the background.
+- **Export:**
+  - **Drawing only** gives you your strokes on a transparent background. Glass becomes truly
+    see-through, so you can place it over anything.
+  - **Selected layer only** gives you just that layer, transparent.
+  - **Drawing on its background** gives you the whole composition.
+  - Format is PNG or JPG. Size is screen size, 2× or 3×, capped by available memory.
+- **Zoom:** pinch with two fingers, or Ctrl/⌘ + scroll; scroll pans; **Fit** resets.
+  **Full screen** (`F`) hides the browser.
+- Keys: `Ctrl/⌘+Z` undo, `Ctrl/⌘+Shift+Z` redo, `E` eraser, `X`/`Y` mirror, `F` full screen,
+  `Space` random brush, `[` `]` size, `+`/`-` zoom, `0` fit, `Esc` stop editing a layer.
 
 ## How it works
 
@@ -58,10 +76,15 @@ Then open <http://localhost:8000>. Opening `index.html` straight from disk also 
    the light finds taller layers in the way, which gives cast shadows. Then:
    - Glaze, clay, stone and sand use diffuse light plus a specular highlight, with
      noise grain mixed into the height.
-   - Chrome and gold reflect the view ray into a simple studio: dark floor, horizon
-     line, key light and bounce light.
-   - Glass samples the backdrop at an offset along the normal (refraction), tints it,
-     darkens it at grazing angles and adds caustics and a rim highlight.
+   - Metals reflect the view ray into a simple studio: dark floor, sky with a horizon line,
+     a key softbox, a long strip softbox and bounce light.
+   - Grain, dents and surface patterns are height maps added on top of the form before
+     the normal is taken, so they catch the light like real relief.
+   - Glass bends the background along the surface normal (refraction), with each colour
+     channel bent slightly differently (dispersion). It absorbs more colour where it is
+     thicker, reflects the studio more at grazing angles (Fresnel), and darkens in a band
+     at the rim. It also gets two highlights and a caustic on the side away from the light.
+     When exported without a background, it is rendered with real transparency instead.
    - Stipple turns the lighting into ink dots on a jittered grid, with bigger dots where
      the surface is darker.
 5. **Shadow.** A CSS `drop-shadow` on the stroke canvas follows the light direction.
@@ -71,5 +94,5 @@ Then open <http://localhost:8000>. Opening `index.html` straight from disk also 
    matches the live drawing pixel for pixel.
 
 To add a material, add an entry to `MATERIALS` in `js/engine.js`. Give it a `shade`
-model (`phong`, `metal`, `glass`, `pearl` or `stipple`), a `profile`, and optionally a `stamp`
+model (`phong`, `metal`, `glass`, `pearl`, `chips` or `stipple`), a `profile`, and optionally a `stamp`
 type. It shows up in the picker with a rendered preview automatically.

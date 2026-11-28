@@ -18,24 +18,28 @@
         <button type="button" id="redo" title="Redo (Ctrl+Shift+Z)">Redo</button>
         <button type="button" id="clear">Clear</button>
         <button type="button" id="fit" title="Reset zoom (0)">Fit</button>
-        <label class="button" title="Use a photo as the backdrop">Photo<input type="file" id="image-input" accept="image/*" hidden /></label>
-        <button type="button" id="export" class="primary">Export PNG</button>
-        <button type="button" id="export-all">Export with backdrop</button>
+        <button type="button" id="fullscreen" title="Full screen (F)">Full screen</button>
+        <label class="button" title="Load a photo or sketch as the background">Background<input type="file" id="image-input" accept="image/*" hidden /></label>
+        <button type="button" id="export" class="primary">Export</button>
       </div>
     </header>
 
     <aside class="panel materials" aria-label="Materials">
       <h2>Material</h2>
       <div id="material-list" class="material-list" role="radiogroup" aria-label="Material"></div>
-      <button type="button" id="eraser" class="tool-toggle" aria-pressed="false" title="Eraser (E)">Eraser</button>
+      <h2>My brushes</h2>
+      <button type="button" id="save-brush" title="Save the current material, colour and settings as a brush">Save current brush</button>
+      <div id="brush-list" class="brush-list"></div>
+      <p class="panel-note" id="brush-empty">Saved brushes appear here and are kept in this browser.</p>
     </aside>
 
     <main class="stage" id="stage">
       <div class="board" id="board">
         <canvas id="backdrop" aria-hidden="true"></canvas>
         <canvas id="strokes" aria-label="Drawing canvas"></canvas>
+        <canvas id="guides" aria-hidden="true"></canvas>
       </div>
-      <p class="hint" id="hint">Draw anywhere. Slow strokes come out thicker. Pinch or Ctrl + scroll to zoom.</p>
+      <p class="hint" id="hint">Draw anywhere. Slow strokes come out thicker. Shift draws a straight line, Space picks a random brush.</p>
     </main>
 
     <aside class="panel controls" aria-label="Brush controls">
@@ -43,36 +47,112 @@
         <span id="edit-label">Editing layer</span>
         <button type="button" id="edit-done">Done</button>
       </div>
+      <p class="panel-note" id="edit-note" hidden>Drag on the canvas to move this layer.</p>
+
+      <h2>Mode</h2>
+      <div class="segmented" id="modes" role="radiogroup" aria-label="Draw mode">
+        <button type="button" data-mode="fuse" title="Strokes melt into one mass">Fuse</button>
+        <button type="button" data-mode="stack" title="Each stroke rests on top of the ones below">Stack</button>
+        <button type="button" data-mode="plate" title="A flat, opaque slab on top">Plate</button>
+        <button type="button" data-mode="press" title="Press a dent into what is already drawn">Press</button>
+        <button type="button" data-mode="erase" title="Cut through everything (E)">Erase</button>
+      </div>
+
       <h2 id="brush-heading">Brush</h2>
-      <label class="field color-field">Colour <input type="color" id="color" /></label>
+      <div class="field color-field">
+        <label for="color">Colour</label>
+        <input type="color" id="color" />
+      </div>
+      <div class="swatches" id="swatches" aria-label="Preset colours"></div>
+      <div class="swatches" id="my-colors" aria-label="Your colours">
+        <button type="button" id="add-color" class="swatch-add" title="Keep the current colour">+</button>
+      </div>
       <label class="field">Size <output id="size-out"></output><input type="range" id="size" min="3" max="90" value="20" /></label>
       <label class="field">Relief <output id="relief-out"></output><input type="range" id="relief" min="20" max="200" value="100" /></label>
+      <label class="field">Convexity <output id="convexity-out"></output><input type="range" id="convexity" min="30" max="250" value="100" /></label>
       <label class="field">Grain <output id="grain-out"></output><input type="range" id="grain" min="0" max="200" value="100" /></label>
+      <label class="field">Chaos <output id="chaos-out"></output><input type="range" id="chaos" min="0" max="100" value="0" /></label>
+      <label class="field">Edge roughness <output id="rough-out"></output><input type="range" id="rough" min="0" max="100" value="0" /></label>
+      <label class="field">Dents <output id="dents-out"></output><input type="range" id="dents" min="0" max="100" value="0" /></label>
+
+      <h2>Ends</h2>
+      <div class="field ends-field"><span>Start</span>
+        <div class="segmented three" id="taper-start" role="radiogroup" aria-label="Start of the stroke">
+          <button type="button" data-end="round">Round</button><button type="button" data-end="sharp">Sharp</button><button type="button" data-end="bulb">Bulb</button>
+        </div>
+      </div>
+      <div class="field ends-field"><span>End</span>
+        <div class="segmented three" id="taper-end" role="radiogroup" aria-label="End of the stroke">
+          <button type="button" data-end="round">Round</button><button type="button" data-end="sharp">Sharp</button><button type="button" data-end="bulb">Bulb</button>
+        </div>
+      </div>
+      <label class="field">Taper length <output id="taperLen-out"></output><input type="range" id="taperLen" min="5" max="100" value="50" /></label>
+
+      <h2>Surface pattern</h2>
+      <label class="field">Pattern
+        <select id="disp"></select>
+      </label>
+      <label class="field">Depth <output id="dispAmt-out"></output><input type="range" id="dispAmt" min="0" max="100" value="50" /></label>
+      <label class="field">Scale <output id="dispScale-out"></output><input type="range" id="dispScale" min="4" max="60" value="14" /></label>
+      <label class="button file-button">Load pattern image<input type="file" id="disp-input" accept="image/*" hidden /></label>
+
+      <h2>Symmetry</h2>
+      <div class="toggles">
+        <button type="button" id="mirror-x" class="tool-toggle" aria-pressed="false" title="Mirror left–right (X)">Mirror ↔</button>
+        <button type="button" id="mirror-y" class="tool-toggle" aria-pressed="false" title="Mirror top–bottom (Y)">Mirror ↕</button>
+      </div>
+      <label class="field">Repeats around centre <output id="radial-out"></output><input type="range" id="radial" min="1" max="32" value="1" /></label>
+      <div class="toggles">
+        <button type="button" id="set-center" class="tool-toggle" aria-pressed="false" title="Click the canvas to place the centre of symmetry">Set centre</button>
+        <button type="button" id="reset-center" title="Put the centre back in the middle">Reset centre</button>
+      </div>
 
       <h2>Light</h2>
       <label class="field">Direction <output id="angle-out"></output><input type="range" id="angle" min="0" max="359" value="135" /></label>
       <label class="field">Height <output id="elev-out"></output><input type="range" id="elev" min="10" max="85" value="45" /></label>
+      <label class="field">Edge glow <output id="glow-out"></output><input type="range" id="glow" min="0" max="100" value="20" /></label>
 
-      <h2>Canvas</h2>
-      <div class="toggles">
-        <button type="button" id="mirror-x" class="tool-toggle" aria-pressed="false" title="Mirror left–right (X)">Mirror ↔</button>
-        <button type="button" id="mirror-y" class="tool-toggle" aria-pressed="false" title="Mirror top–bottom (Y)">Mirror ↕</button>
-        <button type="button" id="stack" class="tool-toggle wide" aria-pressed="true" title="On: new strokes lie on top of earlier ones. Off: they melt into them.">Stack on layers below</button>
-      </div>
+      <h2>Background</h2>
       <label class="field">Backdrop
         <select id="backdrop-kind">
-          <option value="paper">Paper</option>
+          <option value="plain">Plain colour</option>
           <option value="dots">Dot grid</option>
           <option value="stripes">Stripes</option>
-          <option value="dark">Dark</option>
-          <option value="image" disabled>Photo (fill)</option>
-          <option value="framed" disabled>Photo (framed)</option>
+          <option value="image" disabled>Image (fill)</option>
+          <option value="framed" disabled>Image (framed)</option>
+          <option value="sketch" disabled>Sketch to trace</option>
+        </select>
+      </label>
+      <div class="field color-field">
+        <label for="bg-color">Background colour</label>
+        <input type="color" id="bg-color" value="#eeeae2" />
+      </div>
+
+      <h2>Export</h2>
+      <label class="field">Include
+        <select id="export-scope">
+          <option value="strokes">Drawing only, transparent</option>
+          <option value="selected">Selected layer only, transparent</option>
+          <option value="all">Drawing on its background</option>
+        </select>
+      </label>
+      <label class="field">Format
+        <select id="export-format">
+          <option value="png">PNG</option>
+          <option value="jpg">JPG (on background colour)</option>
+        </select>
+      </label>
+      <label class="field">Size
+        <select id="export-size">
+          <option value="1">Screen size</option>
+          <option value="2" selected>2× larger</option>
+          <option value="3">3× larger</option>
         </select>
       </label>
 
       <h2>Layers</h2>
       <ol class="layers" id="layers" aria-label="Layers, top first"></ol>
-      <p class="layers-empty" id="layers-empty">Each stroke becomes a layer. Select one to change its material, colour, size, relief or grain.</p>
+      <p class="panel-note" id="layers-empty">Each stroke becomes a layer. Select one to change or move it.</p>
     </aside>
   </body>
 </html>

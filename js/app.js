@@ -1,11 +1,18 @@
-/* Glass Brush UI: input, controls, layers, history, zoom, backdrop and export. */
+/* Glass Brush UI: input, controls, layers, history, symmetry, zoom, background, brushes and export. */
 (() => {
   'use strict';
-  const { Engine, MATERIALS, hexToRgb } = window.GlassBrush;
+  const { Engine, MATERIALS, DISPLACEMENTS, hexToRgb } = window.GlassBrush;
   const $ = id => document.getElementById(id);
 
   const stage = $('stage'), board = $('board');
-  const strokeCanvas = $('strokes'), backdropCanvas = $('backdrop');
+  const strokeCanvas = $('strokes'), backdropCanvas = $('backdrop'), guideCanvas = $('guides');
+
+  /* ---------- storage (per browser, optional) ---------- */
+
+  const store = {
+    get(key, fallback) { try { const v = localStorage.getItem('glassbrush:' + key); return v ? JSON.parse(v) : fallback; } catch { return fallback; } },
+    set(key, value) { try { localStorage.setItem('glassbrush:' + key, JSON.stringify(value)); } catch { /* storage unavailable */ } }
+  };
 
   /* ---------- canvas size ---------- */
 
@@ -29,55 +36,85 @@
     board.style.width = `${Math.max(50, w)}px`;
     board.style.height = `${Math.max(50, h)}px`;
     updateShadow();
+    drawGuides();
   }
 
   /* ---------- state ---------- */
 
+  const savedColors = store.get('colors', {});
   const state = {
     material: 'glass',
-    colors: Object.fromEntries(Object.entries(MATERIALS).map(([k, m]) => [k, m.color || '#ffffff'])),
-    size: 20, relief: 1, grain: 1,
-    mirrorX: false, mirrorY: false, erase: false, stack: true,
-    backdrop: 'dots', image: null
+    colors: Object.fromEntries(Object.entries(MATERIALS).map(([k, m]) => [k, savedColors[k] || m.color || '#ffffff'])),
+    mode: 'fuse',
+    size: 20, relief: 1, grain: 1, convexity: 1, chaos: 0, rough: 0,
+    disp: 'none', dispAmt: 0.5, dispScale: 14, dents: 0,
+    taperStart: 'round', taperEnd: 'round', taperLen: 0.5,
+    mirrorX: false, mirrorY: false, radial: 1, center: null, pickingCenter: false,
+    backdrop: 'dots', bgColor: '#eeeae2', image: null,
+    exportScope: 'strokes', exportFormat: 'png', exportSize: 2
   };
+  const STYLE_KEYS = ['material', 'color', 'mode', 'relief', 'grain', 'convexity', 'chaos', 'rough', 'dents', 'disp', 'dispAmt', 'dispScale', 'taperStart', 'taperEnd', 'taperLen', 'scale', 'hidden'];
   const undoStack = [], redoStack = [];
   let selected = null;     // layer being edited, or null when the controls set up the next stroke
-  let pendingEdit = null;  // { stroke, before } while a slider drag is in progress
+  let pendingEdit = null;  // { stroke, before } while a slider drag or move is in progress
 
-  /* ---------- backdrop ---------- */
+  const hasMaterial = s => s.mode !== 'erase' && s.mode !== 'press';
 
-  const BACKDROP_COLORS = { paper: '#eeeae2', dots: '#eeeae2', stripes: '#ece8df', dark: '#18191c', image: '#eeeae2', framed: '#eeeae2' };
+  /* ---------- notices ---------- */
 
-  function paintBackdrop(ctx, w, h, kind, unit, image) {
-    ctx.fillStyle = BACKDROP_COLORS[kind];
+  let noticeTimer = 0;
+  function notice(text, ms = 3500) {
+    const hint = $('hint');
+    hint.textContent = text;
+    hint.classList.remove('gone');
+    clearTimeout(noticeTimer);
+    noticeTimer = setTimeout(() => hint.classList.add('gone'), ms);
+  }
+
+  /* ---------- background ---------- */
+
+  function patternColor(hex) {
+    const [r, g, b] = hexToRgb(hex);
+    const light = r * 0.3 + g * 0.59 + b * 0.11 > 128;
+    const f = light ? 0.84 : 1.35, a = light ? 0 : 18;
+    return `rgb(${Math.min(255, r * f + a)},${Math.min(255, g * f + a)},${Math.min(255, b * f + a)})`;
+  }
+
+  function paintBackdrop(ctx, w, h, kind, unit, image, bg) {
+    ctx.fillStyle = bg;
     ctx.fillRect(0, 0, w, h);
     if (kind === 'dots') {
-      ctx.fillStyle = '#c9c3b6';
+      ctx.fillStyle = patternColor(bg);
       const gap = 18 * unit;
       for (let y = gap / 2; y < h; y += gap) for (let x = gap / 2; x < w; x += gap) {
         ctx.beginPath(); ctx.arc(x, y, 1.6 * unit, 0, Math.PI * 2); ctx.fill();
       }
     } else if (kind === 'stripes') {
-      ctx.fillStyle = '#d8d1c3';
+      ctx.fillStyle = patternColor(bg);
       const gap = 22 * unit;
       for (let x = 0; x < w; x += gap) ctx.fillRect(x, 0, gap * 0.45, h);
     } else if (kind === 'image' && image) {
-      // Cover-fit the photo.
-      const s = Math.max(w / image.width, h / image.height);
+      const s = Math.max(w / image.width, h / image.height); // cover
       const iw = image.width * s, ih = image.height * s;
       ctx.drawImage(image, (w - iw) / 2, (h - ih) / 2, iw, ih);
-    } else if (kind === 'framed' && image) {
-      // The photo as a mounted print: white mat, soft shadow, centred.
-      const s = Math.min((w * 0.72) / image.width, (h * 0.72) / image.height);
+    } else if ((kind === 'framed' || kind === 'sketch') && image) {
+      const fill = kind === 'framed' ? 0.72 : 0.92;
+      const s = Math.min((w * fill) / image.width, (h * fill) / image.height);
       const iw = image.width * s, ih = image.height * s;
-      const mat = Math.min(w, h) * 0.035;
       const x = (w - iw) / 2, y = (h - ih) / 2;
-      ctx.save();
-      ctx.shadowColor = 'rgba(30,24,16,.28)'; ctx.shadowBlur = 24 * unit; ctx.shadowOffsetY = 8 * unit;
-      ctx.fillStyle = '#fbfaf7';
-      ctx.fillRect(x - mat, y - mat, iw + mat * 2, ih + mat * 2);
-      ctx.restore();
-      ctx.drawImage(image, x, y, iw, ih);
+      if (kind === 'framed') {
+        // A mounted print: white mat and a soft shadow.
+        const mat = Math.min(w, h) * 0.035;
+        ctx.save();
+        ctx.shadowColor = 'rgba(30,24,16,.28)'; ctx.shadowBlur = 24 * unit; ctx.shadowOffsetY = 8 * unit;
+        ctx.fillStyle = '#fbfaf7';
+        ctx.fillRect(x - mat, y - mat, iw + mat * 2, ih + mat * 2);
+        ctx.restore();
+        ctx.drawImage(image, x, y, iw, ih);
+      } else {
+        // A faint sketch to trace over; it is left out of exports.
+        ctx.save(); ctx.globalAlpha = 0.45; ctx.drawImage(image, x, y, iw, ih); ctx.restore();
+      }
     }
   }
 
@@ -85,12 +122,12 @@
 
   function applyBackdrop() {
     const ctx = backdropCanvas.getContext('2d', { willReadFrequently: true });
-    paintBackdrop(ctx, W, H, state.backdrop, scale, state.image);
-    engine.setBackdrop(hexToRgb(BACKDROP_COLORS[state.backdrop]), backdropPixels(ctx, W, H));
-    engine.rebuild(); // glass and emboss depend on the backdrop
+    paintBackdrop(ctx, W, H, state.backdrop, scale, state.image, state.bgColor);
+    engine.setBackdrop(hexToRgb(state.bgColor), backdropPixels(ctx, W, H));
+    engine.rebuild(); // glass and emboss depend on the background
   }
 
-  /* ---------- shadow (follows the light) ---------- */
+  /* ---------- shadow and symmetry guides ---------- */
 
   function shadowParams(pxPerUnit) {
     const [lx, ly, lz] = engine.lightVector();
@@ -104,20 +141,51 @@
       `drop-shadow(${s.dx.toFixed(1)}px ${s.dy.toFixed(1)}px ${s.blur.toFixed(1)}px rgba(20,16,10,.32))`;
   }
 
-  /* ---------- material picker with rendered previews ---------- */
+  // Dashed lines showing the mirror axes and radial repeats; never exported.
+  function drawGuides() {
+    const dpr = window.devicePixelRatio || 1;
+    const w = board.offsetWidth, h = board.offsetHeight;
+    guideCanvas.width = Math.round(w * dpr); guideCanvas.height = Math.round(h * dpr);
+    const ctx = guideCanvas.getContext('2d');
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, w, h);
+    const n = state.radial, R = Math.hypot(w, h) * 2;
+    const cx = state.center ? (state.center.x / W) * w : w / 2, cy = state.center ? (state.center.y / H) * h : h / 2;
+    if (!state.mirrorX && !state.mirrorY && n < 2) return;
+    ctx.strokeStyle = 'rgba(60,150,185,.55)';
+    ctx.lineWidth = 1;
+    ctx.setLineDash([5, 5]);
+    ctx.beginPath();
+    if (state.mirrorX) { ctx.moveTo(cx, 0); ctx.lineTo(cx, h); }
+    if (state.mirrorY) { ctx.moveTo(0, cy); ctx.lineTo(w, cy); }
+    if (n > 1) {
+      for (let k = 0; k < n; k++) {
+        const a = -Math.PI / 2 + (k * 2 * Math.PI) / n;
+        ctx.moveTo(cx, cy); ctx.lineTo(cx + Math.cos(a) * R, cy + Math.sin(a) * R);
+      }
+    }
+    ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.fillStyle = 'rgba(60,150,185,.8)';
+    ctx.beginPath(); ctx.arc(cx, cy, 3, 0, Math.PI * 2); ctx.fill();
+  }
 
-  function renderPreview(key) {
+  /* ---------- previews for materials and saved brushes ---------- */
+
+  function renderPreview(spec) {
     const c = document.createElement('canvas');
     const pw = 128, ph = 60;
     const mini = new Engine(c, pw, ph, { unit: 1 });
     const bctx = document.createElement('canvas').getContext('2d', { willReadFrequently: true });
     bctx.canvas.width = pw; bctx.canvas.height = ph;
-    paintBackdrop(bctx, pw, ph, 'dots', 1, null);
-    mini.setBackdrop(hexToRgb(BACKDROP_COLORS.dots), backdropPixels(bctx, pw, ph));
-    const stroke = mini.beginStroke({ material: key, color: state.colors[key], relief: 1, grain: 1 });
+    paintBackdrop(bctx, pw, ph, 'dots', 1, null, '#eeeae2');
+    mini.setBackdrop(hexToRgb('#eeeae2'), backdropPixels(bctx, pw, ph));
+    if (spec.disp === 'image' && engine.dispImage) mini.setDisplacementImage(engine.dispImage);
+    const stroke = mini.beginStroke({ ...spec, mode: hasMaterial(spec) ? spec.mode : 'fuse', mirrorX: false, mirrorY: false, radial: 1 });
+    const r = spec.size ? Math.min(11, Math.max(4, spec.size / 2.8)) : 7;
     for (let i = 0; i <= 40; i++) {
       const t = i / 40;
-      mini.addPoint(stroke, { x: 14 + t * 100, y: 30 + Math.sin(t * Math.PI * 2) * 12, r: 7, s: 0.5 });
+      mini.addPoint(stroke, { x: 14 + t * 100, y: 30 + Math.sin(t * Math.PI * 2) * 12, r, s: 0.5 });
     }
     stroke.done = true;
     mini.finish(stroke);
@@ -131,57 +199,62 @@
     const b = document.createElement('button');
     b.type = 'button'; b.className = 'material';
     b.setAttribute('role', 'radio');
-    b.innerHTML = `<img alt="" src="${renderPreview(key)}"><span>${m.label}</span>`;
+    b.innerHTML = `<img alt="" src="${renderPreview({ material: key, color: state.colors[key] })}"><span>${m.label}</span>`;
     b.addEventListener('click', () => pickMaterial(key));
     $('material-list').append(b);
     materialButtons[key] = b;
   });
 
-  function showMaterial(key) {
-    Object.entries(materialButtons).forEach(([k, b]) => b.setAttribute('aria-checked', String(k === key)));
-  }
-
-  function pickMaterial(key) {
-    if (selected && !selected.erase) {
-      editSelected(s => { s.material = key; s.color = state.colors[key]; });
-      commitEdit();
-      syncControls();
-      return;
-    }
-    if (selected) select(null);
-    state.material = key;
-    setErase(false);
-    syncControls();
-  }
-
   /* ---------- controls ---------- */
 
-  const controls = {
-    size: $('size'), relief: $('relief'), grain: $('grain'), color: $('color'),
-    angle: $('angle'), elev: $('elev')
+  const SLIDERS = {
+    relief: { div: 100, fmt: v => `${v}%` },
+    convexity: { div: 100, fmt: v => `${v}%` },
+    grain: { div: 100, fmt: v => `${v}%` },
+    chaos: { div: 100, fmt: v => `${v}%` },
+    rough: { div: 100, fmt: v => `${v}%` },
+    dents: { div: 100, fmt: v => `${v}%` },
+    taperLen: { div: 100, fmt: v => `${v}%` },
+    dispAmt: { div: 100, fmt: v => `${v}%` },
+    dispScale: { div: 1, fmt: v => `${v}px` }
   };
-  const fmt = {
-    size: v => `${Math.round(v)}px`, relief: v => `${v}%`, grain: v => `${v}%`,
-    angle: v => `${v}°`, elev: v => `${v}°`
-  };
-  const showValue = id => { $(id + '-out').textContent = fmt[id](Number(controls[id].value)); };
+  const showValue = (id, fmt) => { $(id + '-out').textContent = fmt(Number($(id).value)); };
+
+  const dispSelect = $('disp');
+  Object.entries(DISPLACEMENTS).forEach(([key, label]) => {
+    const o = document.createElement('option');
+    o.value = key; o.textContent = label;
+    if (key === 'image') o.disabled = true;
+    dispSelect.append(o);
+  });
+
+  const currentMaterial = () => (selected && hasMaterial(selected) ? selected.material : state.material);
+  const currentColor = () => (selected && hasMaterial(selected) ? selected.color : state.colors[state.material]);
 
   // Puts either the selected layer's style or the next-stroke settings into the controls.
   function syncControls() {
     const s = selected;
-    const editing = !!(s && !s.erase);
+    const src = s || state;
     $('edit-banner').hidden = !s;
+    $('edit-note').hidden = !s;
     $('brush-heading').textContent = s ? 'Layer' : 'Brush';
     if (s) $('edit-label').textContent = `Editing ${layerName(s, engine.strokes.indexOf(s))}`;
-    const material = editing ? s.material : state.material;
-    showMaterial(s && s.erase ? null : material);
-    controls.color.value = editing ? s.color || state.colors[material] : state.colors[material];
-    controls.color.disabled = !!MATERIALS[material].paper || !!(s && s.erase);
-    controls.size.value = s ? Math.round((s.baseSize * s.scale) / scale) : state.size;
-    controls.relief.value = Math.round((editing ? s.relief : state.relief) * 100);
-    controls.grain.value = Math.round((editing ? s.grain : state.grain) * 100);
-    controls.relief.disabled = controls.grain.disabled = !!(s && s.erase);
-    ['size', 'relief', 'grain'].forEach(showValue);
+    const material = currentMaterial();
+    Object.entries(materialButtons).forEach(([k, b]) => b.setAttribute('aria-checked', String(k === material && (!s || hasMaterial(s)))));
+    document.querySelectorAll('#modes [data-mode]').forEach(b => b.setAttribute('aria-checked', String(b.dataset.mode === src.mode)));
+    $('color').value = currentColor() || '#ffffff';
+    $('color').disabled = !!MATERIALS[material].paper || !!(s && !hasMaterial(s));
+    $('size').value = s ? Math.round((s.baseSize * s.scale) / scale) : state.size;
+    showValue('size', v => `${v}px`);
+    Object.entries(SLIDERS).forEach(([key, c]) => {
+      $(key).value = Math.round((src[key] ?? state[key]) * c.div);
+      $(key).disabled = !!(s && !hasMaterial(s)) && key !== 'convexity' && key !== 'relief';
+      showValue(key, c.fmt);
+    });
+    dispSelect.value = src.disp || 'none';
+    document.querySelectorAll('#taper-start [data-end]').forEach(b => b.setAttribute('aria-checked', String(b.dataset.end === (src.taperStart || 'round'))));
+    document.querySelectorAll('#taper-end [data-end]').forEach(b => b.setAttribute('aria-checked', String(b.dataset.end === (src.taperEnd || 'round'))));
+    renderSwatches();
   }
 
   let rebuildFrame = 0;
@@ -190,7 +263,12 @@
     rebuildFrame = requestAnimationFrame(() => { rebuildFrame = 0; engine.rebuild(); });
   }
 
-  const pick = s => ({ material: s.material, color: s.color, relief: s.relief, grain: s.grain, scale: s.scale, hidden: s.hidden });
+  const pick = s => {
+    const o = {};
+    STYLE_KEYS.forEach(k => { o[k] = s[k]; });
+    o.offset = { ...(s.offset || { x: 0, y: 0 }) };
+    return o;
+  };
 
   function editSelected(mutate) {
     if (!selected) return;
@@ -206,29 +284,132 @@
     if (JSON.stringify(before) !== JSON.stringify(after)) commit({ type: 'restyle', stroke, before, after });
   }
 
-  controls.size.addEventListener('input', () => {
-    const v = Number(controls.size.value);
+  // Changes either the selected layer or the settings for the next stroke.
+  function setStyle(key, value, { commitNow = false } = {}) {
+    if (selected) { editSelected(s => { s[key] = value; }); if (commitNow) commitEdit(); }
+    else state[key] = value;
+  }
+
+  $('size').addEventListener('input', () => {
+    const v = Number($('size').value);
     if (selected) editSelected(s => { s.scale = (v * scale) / s.baseSize; });
     else state.size = v;
-    showValue('size');
+    showValue('size', x => `${x}px`);
   });
-  controls.relief.addEventListener('input', () => {
-    const v = Number(controls.relief.value) / 100;
-    if (selected) editSelected(s => { s.relief = v; }); else state.relief = v;
-    showValue('relief');
+  Object.entries(SLIDERS).forEach(([key, c]) => {
+    $(key).addEventListener('input', () => { setStyle(key, Number($(key).value) / c.div); showValue(key, c.fmt); });
+    $(key).addEventListener('change', commitEdit);
   });
-  controls.grain.addEventListener('input', () => {
-    const v = Number(controls.grain.value) / 100;
-    if (selected) editSelected(s => { s.grain = v; }); else state.grain = v;
-    showValue('grain');
+  $('size').addEventListener('change', commitEdit);
+  dispSelect.addEventListener('change', () => {
+    setStyle('disp', dispSelect.value, { commitNow: true });
+    if (dispSelect.value !== 'none' && (selected ? selected.dispAmt : state.dispAmt) === 0) setStyle('dispAmt', 0.5, { commitNow: true });
+    syncControls();
   });
-  controls.color.addEventListener('input', () => {
-    const v = controls.color.value;
+
+  $('disp-input').addEventListener('change', e => {
+    const file = e.target.files && e.target.files[0];
+    if (!file) return;
+    const img = new Image();
+    img.onload = () => {
+      // Keep a small greyscale copy; the pattern tiles it across the canvas.
+      const s = Math.min(1, 512 / Math.max(img.width, img.height));
+      const c = document.createElement('canvas');
+      c.width = Math.max(1, Math.round(img.width * s)); c.height = Math.max(1, Math.round(img.height * s));
+      const ctx = c.getContext('2d', { willReadFrequently: true });
+      ctx.drawImage(img, 0, 0, c.width, c.height);
+      engine.setDisplacementImage({ width: c.width, height: c.height, data: ctx.getImageData(0, 0, c.width, c.height).data });
+      dispSelect.querySelector('[value=image]').disabled = false;
+      setStyle('disp', 'image', { commitNow: true });
+      syncControls();
+      engine.rebuild();
+      URL.revokeObjectURL(img.src);
+      notice('Pattern image loaded. Light areas rise, dark areas sink.');
+    };
+    img.src = URL.createObjectURL(file);
+    e.target.value = '';
+  });
+
+  // Colour: picker, five presets per material, and your own kept colours.
+  function applyColor(hex) {
+    $('color').value = hex;
+    if (selected) { if (hasMaterial(selected)) { editSelected(s => { s.color = hex; }); commitEdit(); } }
+    else { state.colors[state.material] = hex; store.set('colors', state.colors); }
+    renderSwatches();
+    renderLayers();
+  }
+  $('color').addEventListener('input', () => {
+    const v = $('color').value;
     if (selected) editSelected(s => { s.color = v; });
     else state.colors[state.material] = v;
   });
-  ['size', 'relief', 'grain', 'color'].forEach(id => controls[id].addEventListener('change', commitEdit));
+  $('color').addEventListener('change', () => { commitEdit(); if (!selected) store.set('colors', state.colors); renderSwatches(); renderLayers(); });
 
+  let myColors = store.get('my-colors', []);
+  function swatchButton(hex, title) {
+    const b = document.createElement('button');
+    b.type = 'button'; b.className = 'swatch'; b.title = title;
+    b.style.background = hex;
+    b.setAttribute('aria-pressed', String((currentColor() || '').toLowerCase() === hex.toLowerCase()));
+    return b;
+  }
+  function renderSwatches() {
+    const presets = $('swatches');
+    presets.textContent = '';
+    (MATERIALS[currentMaterial()].swatches || []).forEach(hex => {
+      const b = swatchButton(hex, `Use ${hex}`);
+      b.addEventListener('click', () => applyColor(hex));
+      presets.append(b);
+    });
+    const mine = $('my-colors');
+    mine.querySelectorAll('.swatch').forEach(b => b.remove());
+    myColors.forEach(hex => {
+      const b = swatchButton(hex, `Use ${hex}. Alt-click or right-click to remove.`);
+      b.addEventListener('click', e => { if (e.altKey) removeColor(hex); else applyColor(hex); });
+      b.addEventListener('contextmenu', e => { e.preventDefault(); removeColor(hex); });
+      mine.insertBefore(b, $('add-color'));
+    });
+  }
+  function removeColor(hex) { myColors = myColors.filter(c => c !== hex); store.set('my-colors', myColors); renderSwatches(); }
+  $('add-color').addEventListener('click', () => {
+    const hex = $('color').value;
+    myColors = [hex, ...myColors.filter(c => c !== hex)].slice(0, 12);
+    store.set('my-colors', myColors);
+    renderSwatches();
+  });
+
+  // Stroke ends.
+  [['taper-start', 'taperStart'], ['taper-end', 'taperEnd']].forEach(([id, key]) => {
+    document.querySelectorAll(`#${id} [data-end]`).forEach(b => b.addEventListener('click', () => {
+      setStyle(key, b.dataset.end, { commitNow: true });
+      syncControls();
+    }));
+  });
+
+  // Draw modes.
+  document.querySelectorAll('#modes [data-mode]').forEach(b => b.addEventListener('click', () => setMode(b.dataset.mode)));
+  function setMode(mode) {
+    if (selected) setStyle('mode', mode, { commitNow: true });
+    else state.mode = mode;
+    syncControls();
+    renderLayers();
+  }
+
+  function pickMaterial(key) {
+    if (selected && hasMaterial(selected)) {
+      editSelected(s => { s.material = key; s.color = state.colors[key]; });
+      commitEdit();
+      syncControls();
+      renderLayers();
+      return;
+    }
+    if (selected) select(null);
+    state.material = key;
+    if (!hasMaterial(state)) state.mode = 'fuse';
+    syncControls();
+  }
+
+  // Light.
   let lightFrame = 0;
   function relight() {
     if (lightFrame) return;
@@ -238,21 +419,38 @@
       updateShadow();
     });
   }
-  controls.angle.addEventListener('input', () => { engine.light.angle = Number(controls.angle.value); showValue('angle'); relight(); });
-  controls.elev.addEventListener('input', () => { engine.light.elevation = Number(controls.elev.value); showValue('elev'); relight(); });
+  [['angle', v => `${v}°`, v => { engine.light.angle = v; }],
+   ['elev', v => `${v}°`, v => { engine.light.elevation = v; }],
+   ['glow', v => `${v}%`, v => { engine.light.glow = v / 100; }]].forEach(([id, fmt, apply]) => {
+    $(id).addEventListener('input', () => { apply(Number($(id).value)); showValue(id, fmt); relight(); });
+    apply(Number($(id).value)); showValue(id, fmt);
+  });
 
+  // Symmetry (applies to new strokes).
   function toggle(id, key) {
     const b = $(id);
-    b.addEventListener('click', () => { state[key] = !state[key]; b.setAttribute('aria-pressed', String(state[key])); });
+    b.addEventListener('click', () => { state[key] = !state[key]; b.setAttribute('aria-pressed', String(state[key])); drawGuides(); });
   }
   toggle('mirror-x', 'mirrorX');
   toggle('mirror-y', 'mirrorY');
-  toggle('stack', 'stack');
-  function setErase(on) { state.erase = on; $('eraser').setAttribute('aria-pressed', String(on)); }
-  $('eraser').addEventListener('click', () => { const on = !state.erase; select(null); setErase(on); });
+  $('radial').addEventListener('input', () => {
+    state.radial = Number($('radial').value);
+    $('radial-out').textContent = state.radial === 1 ? 'Off' : `${state.radial}×`;
+    drawGuides();
+  });
+  $('radial-out').textContent = 'Off';
+  $('set-center').addEventListener('click', () => {
+    state.pickingCenter = !state.pickingCenter;
+    $('set-center').setAttribute('aria-pressed', String(state.pickingCenter));
+    if (state.pickingCenter) notice('Click the canvas where the centre of symmetry should go.', 5000);
+  });
+  $('reset-center').addEventListener('click', () => { state.center = null; drawGuides(); });
+
   $('edit-done').addEventListener('click', () => select(null));
 
+  // Background.
   $('backdrop-kind').addEventListener('change', e => { state.backdrop = e.target.value; applyBackdrop(); });
+  $('bg-color').addEventListener('input', () => { state.bgColor = $('bg-color').value; applyBackdrop(); });
   $('image-input').addEventListener('change', e => {
     const file = e.target.files && e.target.files[0];
     if (!file) return;
@@ -260,24 +458,82 @@
     img.onload = () => {
       state.image = img;
       const sel = $('backdrop-kind');
-      sel.querySelectorAll('[value=image],[value=framed]').forEach(o => { o.disabled = false; });
-      if (state.backdrop !== 'image' && state.backdrop !== 'framed') state.backdrop = 'framed';
+      sel.querySelectorAll('[value=image],[value=framed],[value=sketch]').forEach(o => { o.disabled = false; });
+      if (!['image', 'framed', 'sketch'].includes(state.backdrop)) state.backdrop = 'image';
       sel.value = state.backdrop;
       applyBackdrop();
       URL.revokeObjectURL(img.src);
+      notice('Background loaded. Export “Drawing only” to get your strokes on a transparent background.', 5000);
     };
     img.src = URL.createObjectURL(file);
     e.target.value = '';
   });
 
+  // Export settings.
+  $('export-scope').addEventListener('change', e => { state.exportScope = e.target.value; });
+  $('export-format').addEventListener('change', e => { state.exportFormat = e.target.value; });
+  $('export-size').addEventListener('change', e => { state.exportSize = Number(e.target.value); });
+
+  /* ---------- saved brushes ---------- */
+
+  let myBrushes = store.get('brushes', []);
+  function renderBrushes() {
+    const list = $('brush-list');
+    list.textContent = '';
+    $('brush-empty').hidden = myBrushes.length > 0;
+    myBrushes.forEach((spec, i) => {
+      const tile = document.createElement('div');
+      tile.className = 'brush-tile';
+      tile.setAttribute('role', 'button'); tile.tabIndex = 0;
+      tile.innerHTML = `<img alt=""><span></span><button type="button" title="Remove this brush">×</button>`;
+      tile.querySelector('img').src = renderPreview(spec);
+      tile.querySelector('span').textContent = spec.name;
+      tile.addEventListener('click', e => {
+        if (e.target.closest('button')) { myBrushes.splice(i, 1); store.set('brushes', myBrushes); renderBrushes(); return; }
+        loadBrush(spec);
+      });
+      tile.addEventListener('keydown', e => { if (e.key === 'Enter') loadBrush(spec); });
+      list.append(tile);
+    });
+  }
+  function loadBrush(spec) {
+    if (selected) select(null);
+    ['material', 'mode', 'size', 'relief', 'grain', 'convexity', 'chaos', 'rough', 'dents', 'disp', 'dispAmt', 'dispScale', 'taperStart', 'taperEnd', 'taperLen'].forEach(k => {
+      if (spec[k] !== undefined) state[k] = spec[k];
+    });
+    if (spec.disp === 'image' && !engine.dispImage) state.disp = 'none';
+    state.colors[state.material] = spec.color;
+    syncControls();
+    notice(`Brush “${spec.name}” ready.`);
+  }
+  $('save-brush').addEventListener('click', () => {
+    const src = selected && hasMaterial(selected) ? { ...selected, size: Math.round((selected.baseSize * selected.scale) / scale) } : { ...state, color: state.colors[state.material] };
+    const spec = {
+      name: `${MATERIALS[src.material].label} ${myBrushes.filter(b => b.material === src.material).length + 1}`,
+      material: src.material, color: src.color, mode: hasMaterial(src) ? src.mode : 'fuse', size: src.size,
+      relief: src.relief, grain: src.grain, convexity: src.convexity, chaos: src.chaos, rough: src.rough, dents: src.dents,
+      disp: src.disp, dispAmt: src.dispAmt, dispScale: src.dispScale,
+      taperStart: src.taperStart, taperEnd: src.taperEnd, taperLen: src.taperLen
+    };
+    myBrushes.unshift(spec);
+    myBrushes = myBrushes.slice(0, 24);
+    store.set('brushes', myBrushes);
+    renderBrushes();
+    notice(`Saved “${spec.name}”.`);
+  });
+
   /* ---------- layers ---------- */
 
-  const layerName = (stroke, index) => `${index + 1}. ${stroke.erase ? 'Eraser' : MATERIALS[stroke.material].label}`;
+  function layerName(stroke, index) {
+    if (stroke.mode === 'erase') return `${index + 1}. Eraser`;
+    if (stroke.mode === 'press') return `${index + 1}. Press`;
+    return `${index + 1}. ${MATERIALS[stroke.material].label}${stroke.mode === 'plate' ? ' plate' : ''}`;
+  }
 
   function select(stroke) {
     commitEdit();
     selected = stroke;
-    if (stroke) setErase(false);
+    strokeCanvas.classList.toggle('moving', !!stroke);
     syncControls();
     renderLayers();
   }
@@ -291,13 +547,14 @@
       const s = strokes[i];
       const li = document.createElement('li');
       li.className = 'layer' + (s === selected ? ' selected' : '') + (s.hidden ? ' is-hidden' : '');
-      const dot = s.erase ? 'transparent' : MATERIALS[s.material].paper ? '#eeeae2' : s.color;
+      const dot = !hasMaterial(s) ? 'transparent' : MATERIALS[s.material].paper ? state.bgColor : s.color;
       li.innerHTML =
-        `<span class="layer-dot" style="background:${dot}"></span><span class="layer-name"></span>` +
+        `<span class="layer-dot"></span><span class="layer-name"></span>` +
         `<button type="button" data-act="hide" title="${s.hidden ? 'Show' : 'Hide'}">${s.hidden ? '○' : '◉'}</button>` +
         `<button type="button" data-act="up" title="Move up" ${i === strokes.length - 1 ? 'disabled' : ''}>↑</button>` +
         `<button type="button" data-act="down" title="Move down" ${i === 0 ? 'disabled' : ''}>↓</button>` +
         `<button type="button" data-act="delete" title="Delete">×</button>`;
+      li.querySelector('.layer-dot').style.background = dot;
       li.querySelector('.layer-name').textContent = layerName(s, i);
       li.addEventListener('click', e => layerAction(s, e.target.closest('button')?.dataset.act));
       list.append(li);
@@ -318,7 +575,7 @@
       commit({ type: 'move', from: index, to });
     } else if (act === 'delete') {
       engine.strokes.splice(index, 1);
-      if (selected === s) selected = null;
+      if (selected === s) { selected = null; strokeCanvas.classList.remove('moving'); }
       commit({ type: 'delete', stroke: s, index });
     }
     engine.rebuild();
@@ -348,9 +605,11 @@
       case 'clear':
         engine.strokes = forward ? [] : action.strokes.slice();
         break;
-      case 'restyle':
-        Object.assign(action.stroke, forward ? action.after : action.before);
+      case 'restyle': {
+        const v = forward ? action.after : action.before;
+        Object.assign(action.stroke, v, { offset: { ...v.offset } });
         break;
+      }
       case 'delete':
         if (forward) strokes.splice(action.index, 1); else strokes.splice(action.index, 0, action.stroke);
         break;
@@ -358,7 +617,7 @@
         if (forward) moveStroke(action.from, action.to); else moveStroke(action.to, action.from);
         break;
     }
-    if (selected && !engine.strokes.includes(selected)) selected = null;
+    if (selected && !engine.strokes.includes(selected)) { selected = null; strokeCanvas.classList.remove('moving'); }
     engine.rebuild();
     syncControls();
     renderLayers();
@@ -372,13 +631,13 @@
     commitEdit();
     if (!engine.strokes.length) return;
     const strokes = engine.strokes.slice();
-    engine.strokes = []; selected = null;
+    engine.strokes = []; selected = null; strokeCanvas.classList.remove('moving');
     engine.rebuild();
     commit({ type: 'clear', strokes });
     syncControls();
   });
 
-  /* ---------- zoom and pan ---------- */
+  /* ---------- zoom, pan and full screen ---------- */
 
   const view = { s: 1, tx: 0, ty: 0 };
   const applyView = () => { board.style.transform = `translate(${view.tx}px, ${view.ty}px) scale(${view.s})`; };
@@ -403,9 +662,17 @@
       // Trackpad pinches send small deltas, mouse wheels large ones.
       const k = Math.abs(e.deltaY) > 40 ? 0.0025 : 0.01;
       zoomTo(view.s * Math.exp(-e.deltaY * k), e.clientX, e.clientY);
-    }
-    else { view.tx -= e.deltaX; view.ty -= e.deltaY; applyView(); }
+    } else { view.tx -= e.deltaX; view.ty -= e.deltaY; applyView(); }
   }, { passive: false });
+
+  const fsButton = $('fullscreen');
+  if (!document.fullscreenEnabled) fsButton.hidden = true;
+  function toggleFullscreen() {
+    const p = document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen();
+    if (p && p.catch) p.catch(() => notice('Full screen is not available here.'));
+  }
+  fsButton.addEventListener('click', toggleFullscreen);
+  document.addEventListener('fullscreenchange', () => { fsButton.textContent = document.fullscreenElement ? 'Exit full screen' : 'Full screen'; });
 
   // Two fingers zoom and pan; one finger or the pen draws. No mode to switch.
   const touches = new Map();
@@ -419,6 +686,7 @@
     touches.set(e.pointerId, { x: e.clientX, y: e.clientY });
     if (touches.size === 2) {
       if (active && active.type === 'touch') cancelActive();
+      if (moving) endMove();
       pinch = { start: midpoint(), view: { ...view } };
     }
   }, true);
@@ -427,7 +695,6 @@
     touches.set(e.pointerId, { x: e.clientX, y: e.clientY });
     if (!pinch || touches.size < 2) return;
     const m = midpoint(), st = pinch.start;
-    // Zoom around the starting midpoint, then follow the fingers' movement.
     zoomTo(pinch.view.s * (m.d / st.d), st.x, st.y, pinch.view);
     view.tx += m.x - st.x; view.ty += m.y - st.y;
     applyView();
@@ -436,9 +703,10 @@
   stage.addEventListener('pointerup', liftTouch, true);
   stage.addEventListener('pointercancel', liftTouch, true);
 
-  /* ---------- drawing ---------- */
+  /* ---------- drawing and moving ---------- */
 
-  let active = null; // { id, stroke, x, y, t, speed, r, type }
+  let active = null; // { id, stroke, x, y, t, speed, r, type, straight }
+  let moving = null; // { id, start, offset } while dragging the selected layer
   let penSeen = false;
   let frame = 0;
 
@@ -455,35 +723,68 @@
     return { r: base * pressure * (0.8 + 0.5 * slow), slow };
   }
 
+  function endMove() {
+    moving = null;
+    commitEdit();
+  }
+
   strokeCanvas.addEventListener('pointerdown', e => {
     if (e.button !== 0 && e.pointerType === 'mouse') return;
     if (pinch) return;
     if (e.pointerType === 'pen') {
       penSeen = true;
-      // The palm landed first: throw its line away when the nib arrives.
-      if (active && active.type === 'touch') cancelActive();
-    } else if (e.pointerType === 'touch' && (penSeen || active)) return;
-    if (active) return;
+      if (active && active.type === 'touch') cancelActive(); // the palm landed first
+    } else if (e.pointerType === 'touch' && (penSeen || active || moving)) return;
+    if (active || moving) return;
     e.preventDefault();
-    if (selected) select(null); // drawing goes back to the brush settings
     strokeCanvas.setPointerCapture(e.pointerId);
     const p = toCanvas(e);
+
+    if (state.pickingCenter) {
+      state.center = { x: p.x, y: p.y };
+      state.pickingCenter = false;
+      $('set-center').setAttribute('aria-pressed', 'false');
+      drawGuides();
+      return;
+    }
+
+    if (selected) {
+      // With a layer selected, dragging moves it.
+      moving = { id: e.pointerId, start: p, offset: { ...(selected.offset || { x: 0, y: 0 }) } };
+      return;
+    }
+
     const stroke = engine.beginStroke({
-      material: state.material, color: state.colors[state.material],
-      relief: state.relief, grain: state.grain, stack: state.stack,
-      mirrorX: state.mirrorX, mirrorY: state.mirrorY, erase: state.erase
+      material: state.material, color: state.colors[state.material], mode: state.mode,
+      relief: state.relief, grain: state.grain, convexity: state.convexity, chaos: state.chaos, rough: state.rough, dents: state.dents,
+      disp: state.disp, dispAmt: state.dispAmt, dispScale: state.dispScale,
+      taperStart: state.taperStart, taperEnd: state.taperEnd, taperLen: state.taperLen,
+      mirrorX: state.mirrorX, mirrorY: state.mirrorY, radial: state.radial, center: state.center
     });
     stroke.baseSize = state.size * scale;
-    // Start at a moderate speed so the stroke doesn't begin with a knob.
-    const { r, slow } = radiusFor(e, 0.6 * scale);
-    active = { id: e.pointerId, stroke, x: p.x, y: p.y, t: e.timeStamp, speed: 0.6 * scale, r, type: e.pointerType };
+    const { r, slow } = radiusFor(e, 0.6 * scale); // a moderate start avoids a knob
+    active = { id: e.pointerId, stroke, x: p.x, y: p.y, t: e.timeStamp, speed: 0.6 * scale, r, type: e.pointerType, straight: false };
     engine.addPoint(stroke, { x: p.x, y: p.y, r, s: slow });
     schedule();
     $('hint').classList.add('gone');
   });
 
   strokeCanvas.addEventListener('pointermove', e => {
+    if (moving && e.pointerId === moving.id) {
+      const p = toCanvas(e);
+      editSelected(s => { s.offset = { x: moving.offset.x + p.x - moving.start.x, y: moving.offset.y + p.y - moving.start.y }; });
+      return;
+    }
     if (!active || e.pointerId !== active.id) return;
+    if (e.shiftKey) {
+      // Straight line from where the stroke began.
+      const p = toCanvas(e), p0 = active.stroke.points[0];
+      active.stroke.points = [p0, { x: p.x, y: p.y, r: p0.r, s: p0.s }];
+      active.straight = true;
+      scheduleRebuild();
+      return;
+    }
+    if (active.straight) return;
     const events = e.getCoalescedEvents ? e.getCoalescedEvents() : [];
     for (const ev of events.length ? events : [e]) {
       const p = toCanvas(ev);
@@ -502,11 +803,13 @@
   });
 
   function finish(e) {
+    if (moving && e.pointerId === moving.id) { endMove(); return; }
     if (!active || e.pointerId !== active.id) return;
-    active.stroke.done = true;
-    engine.finish(active.stroke);
-    schedule();
     const stroke = active.stroke;
+    stroke.done = true;
+    // A shaped end needs the stroke's full length, so it is drawn again once finished.
+    if (active.straight || stroke.taperEnd !== 'round') engine.rebuild();
+    else { engine.finish(stroke); schedule(); }
     active = null;
     commit({ type: 'add', stroke });
   }
@@ -517,7 +820,10 @@
     engine.rebuild();
   }
   strokeCanvas.addEventListener('pointerup', finish);
-  strokeCanvas.addEventListener('pointercancel', e => { if (active && e.pointerId === active.id) cancelActive(); });
+  strokeCanvas.addEventListener('pointercancel', e => {
+    if (moving && e.pointerId === moving.id) endMove();
+    if (active && e.pointerId === active.id) cancelActive();
+  });
 
   /* ---------- export ---------- */
 
@@ -527,66 +833,71 @@
     ? window.claude.use('downloads').catch(() => null)
     : Promise.resolve(null);
 
-  let noticeTimer = 0;
-  function notice(text) {
-    const hint = $('hint');
-    hint.textContent = text;
-    hint.classList.remove('gone');
-    clearTimeout(noticeTimer);
-    noticeTimer = setTimeout(() => hint.classList.add('gone'), 3500);
-  }
-
-  async function download(canvas, name) {
-    const blob = await new Promise(resolve => canvas.toBlob(resolve, 'image/png'));
+  async function download(canvas, name, format) {
+    const blob = await new Promise(resolve => canvas.toBlob(resolve, format === 'jpg' ? 'image/jpeg' : 'image/png', 0.92));
     if (window.claude) {
       const downloads = await downloadsReady;
-      if (!downloads) { notice("Saving files isn't available in this view."); return; }
+      if (!downloads) { notice("Saving files isn't available in this view."); return false; }
       try {
         await downloads.save({ filename: name, data: blob });
-        notice(`Saved ${name}`);
+        return true;
       } catch (err) {
-        if (err && err.code === 'declined') return;
+        if (err && err.code === 'declined') return false;
         if (err && err.code === 'rate_limited') notice('A save is already waiting for your answer.');
         else if (err && err.code === 'host_unavailable') notice('This app cannot save files. Open the page in a browser to export.');
         else notice("The image couldn't be saved. Try again.");
+        return false;
       }
-      return;
     }
     const a = document.createElement('a');
     a.href = URL.createObjectURL(blob); a.download = name;
     document.body.append(a); a.click(); a.remove();
     setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+    return true;
   }
 
-  // Re-renders every layer from scratch at k× resolution for a crisp export.
-  function renderHiRes(k) {
+  // Re-renders the given layers from scratch at k× resolution for a crisp export.
+  function renderHiRes(k, strokes, withBackdrop) {
     const hw = Math.round(W * k), hh = Math.round(H * k);
     const c = document.createElement('canvas');
     const hi = new Engine(c, hw, hh, { unit: scale * k });
     hi.light = { ...engine.light };
+    hi.transparentGlass = !withBackdrop;
+    if (engine.dispImage) hi.setDisplacementImage(engine.dispImage);
     const bc = document.createElement('canvas');
     bc.width = hw; bc.height = hh;
     const bctx = bc.getContext('2d', { willReadFrequently: true });
-    paintBackdrop(bctx, hw, hh, state.backdrop, scale * k, state.image);
-    hi.setBackdrop(hexToRgb(BACKDROP_COLORS[state.backdrop]), backdropPixels(bctx, hw, hh));
-    hi.strokes = engine.strokes.map(s => ({ ...s, points: s.points.map(p => ({ x: p.x * k, y: p.y * k, r: p.r * k, s: p.s })) }));
+    const kind = state.backdrop === 'sketch' ? 'plain' : state.backdrop; // the sketch is only a tracing aid
+    paintBackdrop(bctx, hw, hh, kind, scale * k, state.image, state.bgColor);
+    hi.setBackdrop(hexToRgb(state.bgColor), backdropPixels(bctx, hw, hh));
+    hi.strokes = strokes.map(s => ({
+      ...s,
+      offset: { x: (s.offset?.x || 0) * k, y: (s.offset?.y || 0) * k },
+      center: s.center ? { x: s.center.x * k, y: s.center.y * k } : null,
+      points: s.points.map(p => ({ x: p.x * k, y: p.y * k, r: p.r * k, s: p.s }))
+    }));
     hi.rebuild();
     return { hi, strokes: c, backdrop: bc };
   }
 
-  async function exportPNG(withBackdrop, button) {
+  async function exportImage(button) {
     commitEdit();
-    if (!withBackdrop && !engine.contentBounds()) return;
+    const scope = state.exportScope, format = state.exportFormat;
+    if (scope === 'selected' && !selected) { notice('Select a layer in the Layers list first.'); return; }
+    const strokes = scope === 'selected' ? [{ ...selected, hidden: false }] : engine.strokes;
+    if (scope !== 'all' && !engine.contentBounds()) { notice('Draw something first.'); return; }
     const label = button.textContent;
     button.disabled = true; button.textContent = 'Rendering…';
     await new Promise(r => setTimeout(r, 30)); // let the label paint
     try {
-      const k = Math.max(1, Math.min(2, Math.sqrt(5e6 / (W * H))));
-      const { hi, strokes, backdrop } = renderHiRes(k);
+      const k = Math.max(1, Math.min(state.exportSize, Math.sqrt(7e6 / (W * H))));
+      const withBackdrop = scope === 'all';
+      const { hi, strokes: strokeLayer, backdrop } = renderHiRes(k, strokes, withBackdrop);
       const s = shadowParams(scale * k);
       let sx = 0, sy = 0, w = hi.W, h = hi.H_;
       if (!withBackdrop) {
         const b = hi.contentBounds();
+        if (!b) { notice('That layer is empty or hidden.'); return; }
         // Crop to the drawing, leaving room for the shadow.
         const pad = Math.ceil(s.blur * 2 + Math.max(Math.abs(s.dx), Math.abs(s.dy)));
         sx = Math.max(0, b.x - pad); sy = Math.max(0, b.y - pad);
@@ -595,36 +906,59 @@
       const out = document.createElement('canvas');
       out.width = w; out.height = h;
       const ctx = out.getContext('2d');
-      if (withBackdrop) ctx.drawImage(backdrop, 0, 0);
+      if (withBackdrop) ctx.drawImage(backdrop, sx, sy, w, h, 0, 0, w, h);
+      else if (format === 'jpg') { ctx.fillStyle = state.bgColor; ctx.fillRect(0, 0, w, h); } // JPG has no transparency
       ctx.filter = `drop-shadow(${s.dx}px ${s.dy}px ${s.blur}px rgba(20,16,10,.32))`;
-      ctx.drawImage(strokes, sx, sy, w, h, 0, 0, w, h);
-      await download(out, withBackdrop ? 'glass-brush-composition.png' : 'glass-brush.png');
+      ctx.drawImage(strokeLayer, sx, sy, w, h, 0, 0, w, h);
+      const base = scope === 'all' ? 'glass-brush-composition' : scope === 'selected' ? 'glass-brush-layer' : 'glass-brush';
+      const saved = await download(out, `${base}.${format}`, format);
+      if (saved) notice(k < state.exportSize - 0.05
+        ? `Exported ${w} × ${h} px (${k.toFixed(1)}×, the largest that fits in memory).`
+        : `Exported ${w} × ${h} px.`);
     } finally {
       button.disabled = false; button.textContent = label;
     }
   }
-  $('export').addEventListener('click', e => exportPNG(false, e.currentTarget));
-  $('export-all').addEventListener('click', e => exportPNG(true, e.currentTarget));
+  $('export').addEventListener('click', e => exportImage(e.currentTarget));
 
   /* ---------- keyboard ---------- */
 
+  function randomBrush() {
+    if (selected) select(null);
+    const keys = Object.keys(MATERIALS);
+    const key = keys[Math.floor(Math.random() * keys.length)];
+    const sw = MATERIALS[key].swatches;
+    state.material = key;
+    if (sw) state.colors[key] = sw[Math.floor(Math.random() * sw.length)];
+    if (!hasMaterial(state)) state.mode = 'fuse';
+    syncControls();
+    notice(`Random brush: ${MATERIALS[key].label}`, 2000);
+  }
+
+  let modeBeforeErase = 'fuse';
   document.addEventListener('keydown', e => {
-    if (e.target.closest('input, select')) return;
+    if (e.target.closest('input, select, textarea')) return;
     const mod = e.metaKey || e.ctrlKey;
-    if (mod && e.key.toLowerCase() === 'z') { e.preventDefault(); e.shiftKey ? redo() : undo(); }
-    else if (mod && e.key.toLowerCase() === 'y') { e.preventDefault(); redo(); }
+    const key = e.key.toLowerCase();
+    if (mod && key === 'z') { e.preventDefault(); e.shiftKey ? redo() : undo(); }
+    else if (mod && key === 'y') { e.preventDefault(); redo(); }
     else if (mod) return;
-    else if (e.key === 'e') $('eraser').click();
-    else if (e.key === 'x') $('mirror-x').click();
-    else if (e.key === 'y') $('mirror-y').click();
+    else if (key === 'e') {
+      if (state.mode === 'erase') setMode(modeBeforeErase);
+      else { modeBeforeErase = state.mode; select(null); setMode('erase'); }
+    }
+    else if (key === 'x') $('mirror-x').click();
+    else if (key === 'y') $('mirror-y').click();
+    else if (key === 'f') toggleFullscreen();
+    else if (e.key === ' ') { e.preventDefault(); randomBrush(); }
     else if (e.key === 'Escape') select(null);
     else if (e.key === '0') fitView();
     else if (e.key === '+' || e.key === '=' || e.key === '-') {
       const r = stage.getBoundingClientRect();
       zoomTo(view.s * (e.key === '-' ? 0.8 : 1.25), r.left + r.width / 2, r.top + r.height / 2);
     } else if (e.key === '[' || e.key === ']') {
-      controls.size.value = Number(controls.size.value) + (e.key === ']' ? 2 : -2);
-      controls.size.dispatchEvent(new Event('input'));
+      $('size').value = Number($('size').value) + (e.key === ']' ? 2 : -2);
+      $('size').dispatchEvent(new Event('input'));
       commitEdit();
     }
   });
@@ -632,12 +966,12 @@
   /* ---------- start ---------- */
 
   $('backdrop-kind').value = state.backdrop;
-  ['angle', 'elev'].forEach(showValue);
   syncControls();
   applyBackdrop();
   fitBoard();
   syncHistoryButtons();
   renderLayers();
+  renderBrushes();
   addEventListener('resize', fitBoard);
   window.glassBrush = { engine, state, view }; // handy for debugging in the console
 })();
