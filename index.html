@@ -19,7 +19,7 @@
         <button type="button" id="clear">Clear</button>
         <button type="button" id="fit" title="Reset zoom (0)">Fit</button>
         <button type="button" id="fullscreen" title="Full screen (F)">Full screen</button>
-        <label class="button" title="Load a photo or sketch as the background">Background<input type="file" id="image-input" accept="image/*" hidden /></label>
+        <label class="button" title="Use your own artwork as the background. You can also drop or paste an image onto the canvas.">Load artwork<input type="file" id="image-input" accept="image/*" hidden /></label>
         <button type="button" id="export" class="primary">Export</button>
       </div>
     </header>
@@ -39,6 +39,7 @@
         <canvas id="strokes" aria-label="Drawing canvas"></canvas>
         <canvas id="guides" aria-hidden="true"></canvas>
       </div>
+      <div class="drop-zone" id="drop-zone" hidden>Drop your artwork to use it as the background</div>
       <p class="hint" id="hint">Draw anywhere. Slow strokes come out thicker. Shift draws a straight line, Space picks a random brush.</p>
     </main>
 
@@ -118,11 +119,24 @@
           <option value="plain">Plain colour</option>
           <option value="dots">Dot grid</option>
           <option value="stripes">Stripes</option>
-          <option value="image" disabled>Image (fill)</option>
-          <option value="framed" disabled>Image (framed)</option>
-          <option value="sketch" disabled>Sketch to trace</option>
+          <option value="image" disabled>Artwork, filling the canvas</option>
+          <option value="fit" disabled>Artwork, whole</option>
+          <option value="framed" disabled>Artwork, framed</option>
+          <option value="sketch" disabled>Artwork as a sketch to trace</option>
         </select>
       </label>
+      <div class="art-controls" id="art-controls" hidden>
+        <label class="field">Artwork size <output id="artScale-out"></output><input type="range" id="artScale" min="20" max="300" value="100" /></label>
+        <label class="field">Artwork opacity <output id="artOpacity-out"></output><input type="range" id="artOpacity" min="10" max="100" value="100" /></label>
+        <div class="toggles">
+          <button type="button" id="move-art" class="tool-toggle" aria-pressed="false" title="Drag on the canvas to move your artwork">Move artwork</button>
+          <button type="button" id="center-art" title="Put the artwork back in the middle at its starting size">Centre artwork</button>
+          <button type="button" id="match-art" title="Give the canvas the same proportions as your artwork">Match canvas shape</button>
+          <button type="button" id="remove-art" title="Remove the artwork">Remove artwork</button>
+        </div>
+        <p class="panel-note" id="art-info"></p>
+      </div>
+      <label class="button file-button" for="image-input">Load artwork…</label>
       <div class="field color-field">
         <label for="bg-color">Background colour</label>
         <input type="color" id="bg-color" value="#eeeae2" />
@@ -147,6 +161,7 @@
           <option value="1">Screen size</option>
           <option value="2" selected>2× larger</option>
           <option value="3">3× larger</option>
+          <option value="art" disabled>Artwork's full resolution</option>
         </select>
       </label>
 

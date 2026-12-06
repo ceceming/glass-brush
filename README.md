@@ -40,15 +40,19 @@ Then open <http://localhost:8000>. Opening `index.html` straight from disk also 
 - **My brushes:** save the current settings as a brush with its own preview tile, then load it
   with one click. Brushes are saved in this browser.
 - **Light:** direction, height and edge glow relight the whole picture.
-- **Background:** a plain colour, dot grid or stripes, in any colour. Or load an image to fill
-  the canvas, framed as a print, or as a faint sketch to trace. The sketch never appears in
-  exports. Glass refracts the background.
+- **Your artwork as the background:** press **Load artwork**, drop an image onto the canvas, or
+  paste one. An empty canvas takes the artwork's shape right away; later, **Match canvas shape**
+  does it and keeps your drawing in place. Show the artwork filling the canvas, whole, framed,
+  or as a faint sketch to trace (left out of exports). Set its size and opacity, and drag it into
+  place with **Move artwork**. Glass refracts it. Without artwork, use a plain colour, dot grid or
+  stripes, in any colour.
 - **Export:**
   - **Drawing only** gives you your strokes on a transparent background. Glass becomes truly
     see-through, so you can place it over anything.
   - **Selected layer only** gives you just that layer, transparent.
   - **Drawing on its background** gives you the whole composition.
-  - Format is PNG or JPG. Size is screen size, 2× or 3×, capped by available memory.
+  - Format is PNG or JPG. Size is screen size, 2×, 3× or **Artwork's full resolution**, which
+    puts your artwork at its own pixel size. All sizes are capped by available memory.
 - **Zoom:** pinch with two fingers, or Ctrl/⌘ + scroll; scroll pans; **Fit** resets.
   **Full screen** (`F`) hides the browser.
 - Keys: `Ctrl/⌘+Z` undo, `Ctrl/⌘+Shift+Z` redo, `E` eraser, `X`/`Y` mirror, `F` full screen,

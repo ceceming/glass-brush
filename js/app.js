@@ -18,13 +18,13 @@
 
   // Internal resolution follows the screen, capped so shading stays fast.
   const stageRect = stage.getBoundingClientRect();
-  const cssW = Math.max(320, Math.floor(stageRect.width - 32));
-  const cssH = Math.max(240, Math.floor(stageRect.height - 32));
+  let cssW = Math.max(320, Math.floor(stageRect.width - 32));
+  let cssH = Math.max(240, Math.floor(stageRect.height - 32));
   let scale = Math.min(window.devicePixelRatio || 1, 2);
   const MAX_PIXELS = 3.2e6;
   if (cssW * cssH * scale * scale > MAX_PIXELS) scale = Math.sqrt(MAX_PIXELS / (cssW * cssH));
-  const W = Math.round(cssW * scale), H = Math.round(cssH * scale);
-  const aspect = W / H;
+  let W = Math.round(cssW * scale), H = Math.round(cssH * scale);
+  let aspect = W / H;
 
   const engine = new Engine(strokeCanvas, W, H, { unit: scale });
   backdropCanvas.width = W; backdropCanvas.height = H;
@@ -51,6 +51,7 @@
     taperStart: 'round', taperEnd: 'round', taperLen: 0.5,
     mirrorX: false, mirrorY: false, radial: 1, center: null, pickingCenter: false,
     backdrop: 'dots', bgColor: '#eeeae2', image: null,
+    art: { scale: 1, x: 0, y: 0, opacity: 1 }, movingArt: false, // artwork placement: x, y as fractions of the canvas
     exportScope: 'strokes', exportFormat: 'png', exportSize: 2
   };
   const STYLE_KEYS = ['material', 'color', 'mode', 'relief', 'grain', 'convexity', 'chaos', 'rough', 'dents', 'disp', 'dispAmt', 'dispScale', 'taperStart', 'taperEnd', 'taperLen', 'scale', 'hidden'];
@@ -80,7 +81,15 @@
     return `rgb(${Math.min(255, r * f + a)},${Math.min(255, g * f + a)},${Math.min(255, b * f + a)})`;
   }
 
-  function paintBackdrop(ctx, w, h, kind, unit, image, bg) {
+  // How big the artwork is drawn on a w × h canvas, before the user's own size setting.
+  function artBaseScale(kind, w, h, image) {
+    if (kind === 'image') return Math.max(w / image.width, h / image.height); // cover
+    const fill = kind === 'framed' ? 0.72 : kind === 'sketch' ? 0.92 : 1;
+    return Math.min((w * fill) / image.width, (h * fill) / image.height);    // whole artwork visible
+  }
+  const isArt = kind => kind === 'image' || kind === 'fit' || kind === 'framed' || kind === 'sketch';
+
+  function paintBackdrop(ctx, w, h, kind, unit, image, bg, art = state.art) {
     ctx.fillStyle = bg;
     ctx.fillRect(0, 0, w, h);
     if (kind === 'dots') {
@@ -93,16 +102,16 @@
       ctx.fillStyle = patternColor(bg);
       const gap = 22 * unit;
       for (let x = 0; x < w; x += gap) ctx.fillRect(x, 0, gap * 0.45, h);
-    } else if (kind === 'image' && image) {
-      const s = Math.max(w / image.width, h / image.height); // cover
+    } else if (isArt(kind) && image) {
+      const s = artBaseScale(kind, w, h, image) * art.scale;
       const iw = image.width * s, ih = image.height * s;
-      ctx.drawImage(image, (w - iw) / 2, (h - ih) / 2, iw, ih);
-    } else if ((kind === 'framed' || kind === 'sketch') && image) {
-      const fill = kind === 'framed' ? 0.72 : 0.92;
-      const s = Math.min((w * fill) / image.width, (h * fill) / image.height);
-      const iw = image.width * s, ih = image.height * s;
-      const x = (w - iw) / 2, y = (h - ih) / 2;
-      if (kind === 'framed') {
+      const x = (w - iw) / 2 + art.x * w, y = (h - ih) / 2 + art.y * h;
+      ctx.save();
+      ctx.imageSmoothingQuality = 'high';
+      if (kind === 'image' || kind === 'fit') {
+        ctx.globalAlpha = art.opacity;
+        ctx.drawImage(image, x, y, iw, ih);
+      } else if (kind === 'framed') {
         // A mounted print: white mat and a soft shadow.
         const mat = Math.min(w, h) * 0.035;
         ctx.save();
@@ -110,15 +119,24 @@
         ctx.fillStyle = '#fbfaf7';
         ctx.fillRect(x - mat, y - mat, iw + mat * 2, ih + mat * 2);
         ctx.restore();
+        ctx.globalAlpha = art.opacity;
         ctx.drawImage(image, x, y, iw, ih);
       } else {
         // A faint sketch to trace over; it is left out of exports.
-        ctx.save(); ctx.globalAlpha = 0.45; ctx.drawImage(image, x, y, iw, ih); ctx.restore();
+        ctx.globalAlpha = 0.45 * art.opacity;
+        ctx.drawImage(image, x, y, iw, ih);
       }
+      ctx.restore();
     }
   }
 
   const backdropPixels = (ctx, w, h) => ctx.getImageData(0, 0, w, h).data;
+
+  let backdropFrame = 0;
+  function scheduleBackdrop() {
+    if (backdropFrame) return;
+    backdropFrame = requestAnimationFrame(() => { backdropFrame = 0; applyBackdrop(); });
+  }
 
   function applyBackdrop() {
     const ctx = backdropCanvas.getContext('2d', { willReadFrequently: true });
@@ -449,30 +467,147 @@
   $('edit-done').addEventListener('click', () => select(null));
 
   // Background.
-  $('backdrop-kind').addEventListener('change', e => { state.backdrop = e.target.value; applyBackdrop(); });
+  $('backdrop-kind').addEventListener('change', e => { state.backdrop = e.target.value; syncArtControls(); applyBackdrop(); });
   $('bg-color').addEventListener('input', () => { state.bgColor = $('bg-color').value; applyBackdrop(); });
-  $('image-input').addEventListener('change', e => {
-    const file = e.target.files && e.target.files[0];
-    if (!file) return;
+  function loadArtwork(file) {
+    if (!file || !/^image\//.test(file.type)) { notice('That file is not an image. Use a PNG, JPG, WebP or GIF.'); return; }
     const img = new Image();
     img.onload = () => {
       state.image = img;
+      state.art = { scale: 1, x: 0, y: 0, opacity: 1 };
       const sel = $('backdrop-kind');
-      sel.querySelectorAll('[value=image],[value=framed],[value=sketch]').forEach(o => { o.disabled = false; });
-      if (!['image', 'framed', 'sketch'].includes(state.backdrop)) state.backdrop = 'image';
+      sel.querySelectorAll('[value=image],[value=fit],[value=framed],[value=sketch]').forEach(o => { o.disabled = false; });
+      $('export-size').querySelector('[value=art]').disabled = false;
+      if (!isArt(state.backdrop)) state.backdrop = 'fit';
       sel.value = state.backdrop;
-      applyBackdrop();
+      // An empty canvas takes the artwork's shape straight away.
+      if (!engine.strokes.length) reshapeCanvas(img.width / img.height);
+      else applyBackdrop();
+      syncArtControls();
       URL.revokeObjectURL(img.src);
-      notice('Background loaded. Export “Drawing only” to get your strokes on a transparent background.', 5000);
+      notice(engine.strokes.length
+        ? 'Artwork loaded. Use “Match canvas shape” to give the canvas its proportions.'
+        : 'Artwork loaded. Draw on top, then export the drawing alone or on your artwork.', 5000);
     };
+    img.onerror = () => notice("That image couldn't be opened. Try saving it as PNG or JPG.");
     img.src = URL.createObjectURL(file);
+  }
+
+  $('image-input').addEventListener('change', e => {
+    loadArtwork(e.target.files && e.target.files[0]);
     e.target.value = '';
   });
+
+  // Drop an image onto the canvas, or paste one.
+  let dragDepth = 0;
+  const hasFiles = e => [...(e.dataTransfer?.types || [])].includes('Files');
+  stage.addEventListener('dragenter', e => { if (!hasFiles(e)) return; e.preventDefault(); dragDepth++; $('drop-zone').hidden = false; });
+  stage.addEventListener('dragover', e => { if (hasFiles(e)) e.preventDefault(); });
+  stage.addEventListener('dragleave', () => { dragDepth = Math.max(0, dragDepth - 1); if (!dragDepth) $('drop-zone').hidden = true; });
+  stage.addEventListener('drop', e => {
+    if (!hasFiles(e)) return;
+    e.preventDefault();
+    dragDepth = 0; $('drop-zone').hidden = true;
+    loadArtwork(e.dataTransfer.files[0]);
+  });
+  document.addEventListener('paste', e => {
+    const item = [...(e.clipboardData?.items || [])].find(i => i.type.startsWith('image/'));
+    if (item) { e.preventDefault(); loadArtwork(item.getAsFile()); }
+  });
+
+  function syncArtControls() {
+    const show = !!state.image && isArt(state.backdrop);
+    $('art-controls').hidden = !state.image;
+    $('artScale').value = Math.round(state.art.scale * 100);
+    $('artOpacity').value = Math.round(state.art.opacity * 100);
+    $('artScale-out').textContent = `${$('artScale').value}%`;
+    $('artOpacity-out').textContent = `${$('artOpacity').value}%`;
+    ['artScale', 'artOpacity', 'move-art', 'center-art'].forEach(id => { $(id).disabled = !show; });
+    if (!show && state.movingArt) setMovingArt(false);
+    if (state.image) {
+      const ratio = state.image.width / state.image.height, canvasRatio = W / H;
+      const same = Math.abs(ratio - canvasRatio) / ratio < 0.01;
+      $('match-art').disabled = same;
+      $('art-info').textContent = `Your artwork: ${state.image.width} × ${state.image.height} px.` +
+        (same ? ' The canvas has the same shape.' : '');
+    }
+  }
+
+  $('artScale').addEventListener('input', () => { state.art.scale = Number($('artScale').value) / 100; syncArtControls(); scheduleBackdrop(); });
+  $('artOpacity').addEventListener('input', () => { state.art.opacity = Number($('artOpacity').value) / 100; syncArtControls(); scheduleBackdrop(); });
+  $('center-art').addEventListener('click', () => { state.art = { ...state.art, scale: 1, x: 0, y: 0 }; syncArtControls(); applyBackdrop(); });
+  function setMovingArt(on) {
+    state.movingArt = on;
+    $('move-art').setAttribute('aria-pressed', String(on));
+    strokeCanvas.classList.toggle('moving-art', on);
+    if (on) { select(null); notice('Drag on the canvas to move your artwork. Click “Move artwork” again when done.', 5000); }
+  }
+  $('move-art').addEventListener('click', () => setMovingArt(!state.movingArt));
+  $('match-art').addEventListener('click', () => {
+    if (!state.image) return;
+    reshapeCanvas(state.image.width / state.image.height);
+    notice('The canvas now has the same proportions as your artwork.');
+  });
+  $('remove-art').addEventListener('click', () => {
+    state.image = null;
+    if (state.movingArt) setMovingArt(false);
+    if (isArt(state.backdrop)) state.backdrop = 'plain';
+    const sel = $('backdrop-kind');
+    sel.querySelectorAll('[value=image],[value=fit],[value=framed],[value=sketch]').forEach(o => { o.disabled = true; });
+    sel.value = state.backdrop;
+    const size = $('export-size');
+    size.querySelector('[value=art]').disabled = true;
+    if (size.value === 'art') { size.value = '2'; state.exportSize = 2; }
+    syncArtControls();
+    applyBackdrop();
+  });
+
+  /*
+   * Gives the canvas a new shape (width ÷ height). The drawing keeps its size on screen:
+   * every stroke is scaled and centred to fit the new canvas, history included.
+   */
+  function reshapeCanvas(newAspect) {
+    commitEdit();
+    const r = stage.getBoundingClientRect();
+    const boxW = Math.max(320, Math.floor(r.width - 32)), boxH = Math.max(240, Math.floor(r.height - 32));
+    let w = boxW, h = w / newAspect;
+    if (h > boxH) { h = boxH; w = h * newAspect; }
+    let nW = Math.round(w * scale), nH = Math.round(h * scale);
+    const cap = Math.sqrt(MAX_PIXELS / (nW * nH));
+    if (cap < 1) { nW = Math.round(nW * cap); nH = Math.round(nH * cap); }
+    if (nW === W && nH === H) { applyBackdrop(); return; }
+
+    const k = Math.min(nW / W, nH / H);
+    const ox = W / 2, oy = H / 2, nx = nW / 2, ny = nH / 2;
+    const moveX = x => (x - ox) * k + nx, moveY = y => (y - oy) * k + ny;
+    const all = new Set(engine.strokes);
+    [...undoStack, ...redoStack].forEach(a => { if (a.stroke) all.add(a.stroke); (a.strokes || []).forEach(t => all.add(t)); });
+    all.forEach(st => {
+      st.points.forEach(p => { p.x = moveX(p.x); p.y = moveY(p.y); p.r *= k; });
+      if (st.offset) st.offset = { x: st.offset.x * k, y: st.offset.y * k };
+      if (st.center) st.center = { x: moveX(st.center.x), y: moveY(st.center.y) };
+      if (st.baseSize) st.baseSize *= k;
+    });
+    [...undoStack, ...redoStack].forEach(a => {
+      [a.before, a.after].forEach(v => { if (v && v.offset) v.offset = { x: v.offset.x * k, y: v.offset.y * k }; });
+    });
+    if (state.center) state.center = { x: moveX(state.center.x), y: moveY(state.center.y) };
+
+    W = nW; H = nH; aspect = W / H;
+    cssW = W / scale; cssH = H / scale;
+    engine.resize(W, H);
+    if (engine.dispImage) engine.setDisplacementImage(engine.dispImage);
+    backdropCanvas.width = W; backdropCanvas.height = H;
+    fitView();
+    fitBoard();
+    applyBackdrop();
+    syncArtControls();
+  }
 
   // Export settings.
   $('export-scope').addEventListener('change', e => { state.exportScope = e.target.value; });
   $('export-format').addEventListener('change', e => { state.exportFormat = e.target.value; });
-  $('export-size').addEventListener('change', e => { state.exportSize = Number(e.target.value); });
+  $('export-size').addEventListener('change', e => { state.exportSize = e.target.value === 'art' ? 'art' : Number(e.target.value); });
 
   /* ---------- saved brushes ---------- */
 
@@ -707,6 +842,7 @@
 
   let active = null; // { id, stroke, x, y, t, speed, r, type, straight }
   let moving = null; // { id, start, offset } while dragging the selected layer
+  let artDrag = null; // { id, start, x, y } while dragging the artwork
   let penSeen = false;
   let frame = 0;
 
@@ -735,10 +871,15 @@
       penSeen = true;
       if (active && active.type === 'touch') cancelActive(); // the palm landed first
     } else if (e.pointerType === 'touch' && (penSeen || active || moving)) return;
-    if (active || moving) return;
+    if (active || moving || artDrag) return;
     e.preventDefault();
     strokeCanvas.setPointerCapture(e.pointerId);
     const p = toCanvas(e);
+
+    if (state.movingArt) {
+      artDrag = { id: e.pointerId, start: p, x: state.art.x, y: state.art.y };
+      return;
+    }
 
     if (state.pickingCenter) {
       state.center = { x: p.x, y: p.y };
@@ -770,6 +911,13 @@
   });
 
   strokeCanvas.addEventListener('pointermove', e => {
+    if (artDrag && e.pointerId === artDrag.id) {
+      const p = toCanvas(e);
+      state.art.x = artDrag.x + (p.x - artDrag.start.x) / W;
+      state.art.y = artDrag.y + (p.y - artDrag.start.y) / H;
+      scheduleBackdrop();
+      return;
+    }
     if (moving && e.pointerId === moving.id) {
       const p = toCanvas(e);
       editSelected(s => { s.offset = { x: moving.offset.x + p.x - moving.start.x, y: moving.offset.y + p.y - moving.start.y }; });
@@ -803,6 +951,7 @@
   });
 
   function finish(e) {
+    if (artDrag && e.pointerId === artDrag.id) { artDrag = null; return; }
     if (moving && e.pointerId === moving.id) { endMove(); return; }
     if (!active || e.pointerId !== active.id) return;
     const stroke = active.stroke;
@@ -890,7 +1039,11 @@
     button.disabled = true; button.textContent = 'Rendering…';
     await new Promise(r => setTimeout(r, 30)); // let the label paint
     try {
-      const k = Math.max(1, Math.min(state.exportSize, Math.sqrt(7e6 / (W * H))));
+      // "Artwork's full resolution": scale so the artwork is drawn at 1:1 pixels.
+      const wanted = state.exportSize === 'art' && state.image && isArt(state.backdrop)
+        ? 1 / (artBaseScale(state.backdrop, W, H, state.image) * state.art.scale)
+        : Number(state.exportSize) || 2;
+      const k = Math.max(1, Math.min(wanted, Math.sqrt(7e6 / (W * H))));
       const withBackdrop = scope === 'all';
       const { hi, strokes: strokeLayer, backdrop } = renderHiRes(k, strokes, withBackdrop);
       const s = shadowParams(scale * k);
@@ -912,7 +1065,7 @@
       ctx.drawImage(strokeLayer, sx, sy, w, h, 0, 0, w, h);
       const base = scope === 'all' ? 'glass-brush-composition' : scope === 'selected' ? 'glass-brush-layer' : 'glass-brush';
       const saved = await download(out, `${base}.${format}`, format);
-      if (saved) notice(k < state.exportSize - 0.05
+      if (saved) notice(k < wanted - 0.05
         ? `Exported ${w} × ${h} px (${k.toFixed(1)}×, the largest that fits in memory).`
         : `Exported ${w} × ${h} px.`);
     } finally {
@@ -972,6 +1125,7 @@
   syncHistoryButtons();
   renderLayers();
   renderBrushes();
+  syncArtControls();
   addEventListener('resize', fitBoard);
   window.glassBrush = { engine, state, view }; // handy for debugging in the console
 })();
