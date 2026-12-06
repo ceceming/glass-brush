@@ -100,3 +100,32 @@ Then open <http://localhost:8000>. Opening `index.html` straight from disk also 
 To add a material, add an entry to `MATERIALS` in `js/engine.js`. Give it a `shade`
 model (`phong`, `metal`, `glass`, `pearl`, `chips` or `stipple`), a `profile`, and optionally a `stamp`
 type. It shows up in the picker with a rendered preview automatically.
+
+## Wave Stamp
+
+A second tool, in `stamp/`: open `stamp/index.html`, or follow the **Wave Stamp ↗** link in Glass Brush.
+
+You paint with gradient stamps over a background that moves in waves. It is made for Instagram
+posts and stories.
+
+- **Brushes:** halo square, ringed orb, colour bars and checkerboard. Each stroke is a row of
+  stamps placed every *spacing* pixels. The colours shift a little with each stamp (*gradient
+  speed*), so the overlapping edges form striped ribbons. *Bands* sets how many times the
+  palette repeats inside one stamp.
+- **Colours:** three colours, edited by hand or with **Randomize**.
+- **Erasers:** a square, an ellipse, or a letter you type.
+- **Symmetry:** off, left/right, top/bottom or both, with optional guides.
+- **Background:** dots, squares or your own letters, in any two colours. Set the size and
+  spacing, and the wave speed and intensity. **Pause** freezes it.
+- **Glass:** ribbed glass over the whole picture. Each rib squeezes and flips the strip behind
+  it like a cylinder lens.
+- **Formats:**
+  - Post (4:5, 1080 × 1350)
+  - Story (9:16, 1080 × 1920)
+  - Square (1080 × 1080)
+  - Wide (1920 × 1080)
+
+  Overlays show Instagram's safe zones or a thirds grid; they are never exported.
+- **Export:** a PNG at the format's full size, or **Record loop video**. The video records
+  exactly one wave cycle (π ÷ wave speed seconds), so it loops without a jump. It is MP4 where
+  the browser can encode it, otherwise WebM.

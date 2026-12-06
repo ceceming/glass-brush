@@ -1,0 +1,117 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
+    <title>Wave Stamp</title>
+    <meta name="description" content="Paint with gradient stamp brushes over a background that moves in waves. Made for Instagram posts and stories." />
+    <link rel="icon" href="../favicon.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="stamp.css" />
+    <script src="stamp.js" defer></script>
+  </head>
+  <body>
+    <aside class="panel" aria-label="Controls">
+      <header class="intro">
+        <h1>Wave Stamp</h1>
+        <p>Paint with gradient stamps, rub out with a square, an ellipse or a letter, and mirror every stroke. The background keeps moving in waves.</p>
+        <a class="sibling" id="sibling-link" href="../index.html">Glass Brush ↗</a>
+      </header>
+
+      <section>
+        <h2>Format</h2>
+        <div class="formats" id="formats" role="radiogroup" aria-label="Canvas format">
+          <button type="button" data-format="post"><b>Post</b><span>4:5 · 1080 × 1350</span></button>
+          <button type="button" data-format="story"><b>Story</b><span>9:16 · 1080 × 1920</span></button>
+          <button type="button" data-format="square"><b>Square</b><span>1:1 · 1080 × 1080</span></button>
+          <button type="button" data-format="wide"><b>Wide</b><span>16:9 · 1920 × 1080</span></button>
+        </div>
+        <label class="field">Overlay
+          <select id="overlay-kind">
+            <option value="none">None</option>
+            <option value="safe">Safe zones (story)</option>
+            <option value="thirds">Thirds grid</option>
+          </select>
+        </label>
+      </section>
+
+      <section class="actions">
+        <button type="button" id="undo" title="Undo (Ctrl+Z)">Undo</button>
+        <button type="button" id="redo" title="Redo (Ctrl+Shift+Z)">Redo</button>
+        <button type="button" id="pause" title="Pause or play the background (Space)">Pause animation</button>
+        <button type="button" id="clear">Clear canvas</button>
+        <button type="button" id="export" class="primary wide">Export PNG</button>
+        <button type="button" id="record" class="wide">Record loop video</button>
+      </section>
+
+      <section>
+        <h2>Brush</h2>
+        <div class="brushes" id="brushes" role="radiogroup" aria-label="Brush"></div>
+        <h2>Eraser</h2>
+        <div class="segmented" id="erasers" role="radiogroup" aria-label="Eraser shape">
+          <button type="button" data-eraser="square">Square</button>
+          <button type="button" data-eraser="ellipse">Ellipse</button>
+          <button type="button" data-eraser="letter">Letter</button>
+        </div>
+        <label class="field inline" id="letter-field" hidden>Letter <input type="text" id="letter" maxlength="2" value="A" /></label>
+        <label class="field">Size <output id="size-out"></output><input type="range" id="size" min="20" max="900" value="320" /></label>
+        <label class="field">Spacing <output id="spacing-out"></output><input type="range" id="spacing" min="1" max="120" value="3" /></label>
+        <label class="field">Bands <output id="bands-out"></output><input type="range" id="bands" min="1" max="8" value="1" /></label>
+      </section>
+
+      <section>
+        <h2>Colours</h2>
+        <div class="gradient-bar" id="gradient-bar"></div>
+        <div class="palette">
+          <input type="color" id="c0" aria-label="First colour" />
+          <input type="color" id="c1" aria-label="Second colour" />
+          <input type="color" id="c2" aria-label="Third colour" />
+          <button type="button" id="randomize">Randomize</button>
+        </div>
+        <label class="field">Gradient speed <output id="gradSpeed-out"></output><input type="range" id="gradSpeed" min="0" max="100" value="15" /></label>
+      </section>
+
+      <section>
+        <h2>Symmetry</h2>
+        <div class="segmented four" id="symmetry" role="radiogroup" aria-label="Symmetry">
+          <button type="button" data-sym="off">Off</button>
+          <button type="button" data-sym="lr">Left / right</button>
+          <button type="button" data-sym="tb">Top / bottom</button>
+          <button type="button" data-sym="both">Both</button>
+        </div>
+        <label class="check"><input type="checkbox" id="guides" checked /> Show guides</label>
+      </section>
+
+      <section>
+        <h2>Background</h2>
+        <div class="segmented" id="patterns" role="radiogroup" aria-label="Background pattern">
+          <button type="button" data-pattern="dots">Dots</button>
+          <button type="button" data-pattern="squares">Squares</button>
+          <button type="button" data-pattern="letters">Letters</button>
+        </div>
+        <label class="field inline" id="pattext-field" hidden>Letters <input type="text" id="pattext" maxlength="12" value="wave" /></label>
+        <div class="field inline"><label for="bg-color">Background colour</label><input type="color" id="bg-color" /></div>
+        <div class="field inline"><label for="pat-color">Pattern colour</label><input type="color" id="pat-color" /></div>
+        <label class="field">Pattern size <output id="patSize-out"></output><input type="range" id="patSize" min="2" max="80" value="18" /></label>
+        <label class="field">Pattern spacing <output id="patSpacing-out"></output><input type="range" id="patSpacing" min="8" max="160" value="30" /></label>
+        <label class="check"><input type="checkbox" id="animate" checked /> Animate background</label>
+        <label class="field">Wave speed <output id="waveSpeed-out"></output><input type="range" id="waveSpeed" min="5" max="200" value="47" /></label>
+        <label class="field">Wave intensity <output id="waveIntensity-out"></output><input type="range" id="waveIntensity" min="0" max="100" value="25" /></label>
+      </section>
+
+      <section>
+        <h2>Glass</h2>
+        <label class="check"><input type="checkbox" id="glass" /> Ribbed glass over everything</label>
+        <label class="field">Rib width <output id="reed-out"></output><input type="range" id="reed" min="12" max="240" value="64" /></label>
+        <label class="field">Refraction <output id="glassStrength-out"></output><input type="range" id="glassStrength" min="0" max="100" value="60" /></label>
+      </section>
+    </aside>
+
+    <main class="stage" id="stage">
+      <div class="frame" id="frame">
+        <canvas id="view" aria-label="Canvas. Drag to paint."></canvas>
+        <canvas id="overlay" aria-hidden="true"></canvas>
+      </div>
+      <p class="hint" id="hint">Drag to paint. Space pauses the background.</p>
+    </main>
+  </body>
+</html>
